@@ -1,0 +1,42 @@
+# Environment and secrets
+.env
+.env.local
+.env.*.local
+.env.prod
+.env.staging
+
+# Токены доступа
+token.json
+
+# Config files with sensitive data
+configs/**/*.y[a]ml
+configs/**/*.yml
+configs/**/*.yaml
+
+# Logs
+*.log
+logs/
+
+# Binaries and build artifacts
+/binary/
+/helpdesk
+/helpdeskV01
+/main
+*.exe
+*.dll
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Test coverage
+*.coverage
+coverage.html
+
+# Dependency cache
+vendor/
+go.sum.bak
