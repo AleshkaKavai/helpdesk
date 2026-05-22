@@ -1,0 +1,78 @@
+package app
+
+import (
+	"context"
+	"io"
+
+	"github.com/alexeidkl/helpdesk/internal/config"
+	"github.com/alexeidkl/helpdesk/internal/forwarder"
+	"github.com/alexeidkl/helpdesk/internal/logger"
+	"github.com/alexeidkl/helpdesk/internal/mail"
+	"github.com/alexeidkl/helpdesk/internal/oauth"
+)
+
+// App represents the application root object used by the methods in this file.
+type App struct {
+	// Logger is a structured logger interface used throughout this file.
+	Logger *logger.CloseableLogger
+
+	// DB holds the database resource; it can be closed via io.Closer.
+	DB interface{}
+
+	// Config contains runtime and helpdesk configuration used by the app.
+	Config *config.Config
+
+	// Mail processor for handling email operations
+	mailProcessor *mail.Processor
+}
+
+// Shutdown gracefully closes all app resources
+func (a *App) Shutdown(ctx context.Context) error {
+	a.Logger.Info("Shutting down app")
+
+	// Закрываем соединение с БД используя io.Closer интерфейс
+	if a.DB != nil {
+		if closer, ok := a.DB.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				a.Logger.Error("Failed to close database connection", "error", err)
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// Run запускает приложение (инициализация) и стартует пересылку почты
+func (a *App) Run(ctx context.Context) error {
+	a.Logger.Info("App started")
+
+	var mailClient mail.MailClient
+	var err error
+
+	// Initialize mail client based on provider
+	if a.Config.Helpdesk.MailProvider == "imap" {
+		// IMAP doesn't need OAuth
+		mailClient, err = mail.NewMailClient(ctx, a.Config, nil)
+	} else {
+		// Gmail needs OAuth
+		oauthClient, err := oauth.CreateOAuthClient(ctx, a.Logger, a.Config)
+		if err != nil {
+			return err
+		}
+		mailClient, err = mail.NewMailClient(ctx, a.Config, oauthClient)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// Initialize forwarder client
+	forwarderClient := forwarder.NewClient(a.Config.Helpdesk.ForwardEndpoint, a.Logger)
+
+	// Initialize mail processor
+	a.mailProcessor = mail.NewProcessor(mailClient, forwarderClient, a.Logger, a.Config)
+
+	// Start mail processing loop
+	return a.mailProcessor.ProcessMailLoop(ctx)
+}

@@ -40,3 +40,4 @@ coverage.html
 # Dependency cache
 vendor/
 go.sum.bak
+doc/*.md
