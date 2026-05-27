@@ -24,6 +24,10 @@ func main() {
 		log.Fatalf("Error loading config: %v", err)
 	}
 
+	if cfg.RunConfig.Closed {
+		log.Fatal("Application is closed, because RunConfig.Closed is true")
+	}
+
 	logger, err := logger.InitLogger(cfg.LogConfig)
 	if err != nil {
 		log.Fatalf("Error initializing logger: %v", err)

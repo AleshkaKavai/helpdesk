@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	MaxRetries        = 3
-	InitialBackoff    = 1 * time.Second
-	MaxBackoff        = 10 * time.Second
-	BackoffMultiplier = 2.0
-	DefaultHTTPTimeout = 30 * time.Second
+	MaxRetries           = 3
+	InitialBackoff       = 1 * time.Second
+	MaxBackoff           = 10 * time.Second
+	BackoffMultiplier    = 2.0
+	DefaultHTTPTimeout   = 30 * time.Second
 	StatusCodeOK         = 200
 	MaxStatusCodeSuccess = 299
 )
@@ -51,12 +51,14 @@ type PayloadData struct {
 
 type PayloadMessageData struct {
 	Body        string              `json:"body"`
+	BodyHTML    string              `json:"body_html"`
 	Headers     []map[string]string `json:"headers"`
 	Attachments []map[string]string `json:"attachments"`
 }
 
 // Forward sends payload with exponential backoff retry
-func (fc *Client) Forward(ctx context.Context, payload PayloadData) error {
+func (fc *Client) Forward(ctx context.Context, log *logger.CloseableLogger, payload PayloadData) error {
+	log.Debug("Forwarding payload", "payload", payload)
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal payload: %w", err)

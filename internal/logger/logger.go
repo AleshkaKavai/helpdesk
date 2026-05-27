@@ -26,19 +26,27 @@ type CloseableLogger struct {
 }
 
 func (c *CloseableLogger) Info(msg string, keysAndValues ...interface{}) {
-	c.Logger.Info(msg, keysAndValues...)
+	if c != nil && c.Logger != nil {
+		c.Logger.Info(msg, keysAndValues...)
+	}
 }
 
 func (c *CloseableLogger) Debug(msg string, keysAndValues ...interface{}) {
-	c.Logger.Debug(msg, keysAndValues...)
+	if c != nil && c.Logger != nil {
+		c.Logger.Debug(msg, keysAndValues...)
+	}
 }
 
 func (c *CloseableLogger) Warn(msg string, keysAndValues ...interface{}) {
-	c.Logger.Warn(msg, keysAndValues...)
+	if c != nil && c.Logger != nil {
+		c.Logger.Warn(msg, keysAndValues...)
+	}
 }
 
 func (c *CloseableLogger) Error(msg string, keysAndValues ...interface{}) {
-	c.Logger.Error(msg, keysAndValues...)
+	if c != nil && c.Logger != nil {
+		c.Logger.Error(msg, keysAndValues...)
+	}
 }
 
 func (c *CloseableLogger) Console(msg string, keysAndValues ...interface{}) {

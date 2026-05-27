@@ -52,20 +52,30 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Initialize mail client based on provider
 	if a.Config.Helpdesk.MailProvider == "imap" {
+		a.Logger.Info("Initializing IMAP mail client")
 		// IMAP doesn't need OAuth
 		mailClient, err = mail.NewMailClient(ctx, a.Config, nil)
 	} else {
+		a.Logger.Info("Initializing Gmail OAuth client")
 		// Gmail needs OAuth
 		oauthClient, err := oauth.CreateOAuthClient(ctx, a.Logger, a.Config)
 		if err != nil {
+			a.Logger.Error("Failed to create OAuth client", "error", err)
 			return err
 		}
+		a.Logger.Info("OAuth client created successfully")
 		mailClient, err = mail.NewMailClient(ctx, a.Config, oauthClient)
+		if err != nil {
+			a.Logger.Error("Failed to create mail client", "error", err)
+			return err
+		}
 	}
 
 	if err != nil {
 		return err
 	}
+
+	a.Logger.Info("Mail client initialized successfully")
 
 	// Initialize forwarder client
 	forwarderClient := forwarder.NewClient(a.Config.Helpdesk.ForwardEndpoint, a.Logger)
@@ -73,6 +83,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Initialize mail processor
 	a.mailProcessor = mail.NewProcessor(mailClient, forwarderClient, a.Logger, a.Config)
 
+	a.Logger.Info("Starting mail processing loop")
 	// Start mail processing loop
 	return a.mailProcessor.ProcessMailLoop(ctx)
 }

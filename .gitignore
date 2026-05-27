@@ -41,3 +41,12 @@ coverage.html
 vendor/
 go.sum.bak
 doc/*.md
+helpdesk.json
+.github/copilot-instructions.md
+cmd/helpdesk/helpdeskV01
+doc/current tz
+.gitignore
+.gitignore
+doc/docker-compose.yml
+.gitignore
+doc/*

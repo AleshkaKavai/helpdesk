@@ -126,7 +126,7 @@ func FindHeaderValue(headers []HeaderInfo, key string) string {
 }
 
 // BuildPayload constructs the JSON structure for forwarding
-func BuildPayload(bodyText string, headers []HeaderInfo, attachments []AttachmentInfo) map[string]interface{} {
+func BuildPayload(bodyText string, headers []HeaderInfo, attachments []AttachmentInfo, body_html string) map[string]interface{} {
 	// Convert headers to map format
 	headerMaps := make([]map[string]string, 0, len(headers))
 	for _, h := range headers {
@@ -151,6 +151,7 @@ func BuildPayload(bodyText string, headers []HeaderInfo, attachments []Attachmen
 			"body":        bodyText,
 			"headers":     headerMaps,
 			"attachments": attachmentMaps,
+			"body_html":   body_html,
 		},
 	}
 }

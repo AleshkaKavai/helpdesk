@@ -56,36 +56,40 @@ func (p *Processor) ProcessMailLoop(ctx context.Context) error {
 		maxHours = DefaultMaxMailAgeHours
 	}
 
-	poolInterval := p.config.RunConfig.Timeout
-	if poolInterval <= 0 {
-		poolInterval = DefaultPollInterval
+	pollInterval := p.config.RunConfig.Timeout
+	if pollInterval <= 0 {
+		pollInterval = DefaultPollInterval
 	}
 
-	ticker := time.NewTicker(poolInterval)
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
-	for i := 0; i < p.config.RunConfig.CountRun; i++ {
+	for i := 0; p.config.RunConfig.CountRun == 0 || i < p.config.RunConfig.CountRun; i++ {
 		select {
 		case <-ctx.Done():
 			p.logger.Info("Mail processor stopping")
 			return nil
 		case <-ticker.C:
-			p.processPendingMails(ctx, int(maxHours), int(maxMails))
+			err := p.processPendingMails(ctx, maxHours, maxMails)
+			if err != nil {
+				p.logger.Warn("Failed to process pending mails", "error", err)
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 // processPendingMails fetches and processes unread messages
-func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMails int) {
+func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMails int) error {
 	msgs, err := p.mailClient.FetchRecentUnreadMessages(ctx, maxHours, int64(maxMails))
 	if err != nil {
 		p.logger.Warn("Failed to fetch messages", "error", err)
-		return
+		return err
 	}
 
 	if len(msgs) == 0 {
-		return
+		return nil
 	}
 
 	p.logger.Info("Processing messages", "count", len(msgs))
@@ -110,6 +114,7 @@ func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMa
 			p.logger.Warn("Failed to mark as read", "message_id", m.MessageID, "error", err)
 		}
 	}
+	return nil
 }
 
 // processAndForwardMessage processes a single message and forwards it
@@ -132,7 +137,7 @@ func (p *Processor) processAndForwardMessage(ctx context.Context, messageID stri
 	}
 
 	// Send to endpoint
-	if err := p.forwarder.Forward(ctx, payloadData); err != nil {
+	if err := p.forwarder.Forward(ctx, p.logger, payloadData); err != nil {
 		return fmt.Errorf("forward payload: %w", err)
 	}
 
@@ -156,8 +161,10 @@ func (p *Processor) buildMessagePayload(ctx context.Context, full interface{}) (
 	}
 
 	bodyText := ""
+	bodyHTML := ""
 	if parsed != nil {
 		bodyText = parsed.PlainText
+		bodyHTML = parsed.HTML
 	}
 
 	// Extract headers
@@ -168,14 +175,14 @@ func (p *Processor) buildMessagePayload(ctx context.Context, full interface{}) (
 	if gmailMsg.Payload != nil {
 		parts = gmailMsg.Payload.Parts
 	}
-	attachments, err := payload.ExtractAttachments(parts, "", p.mailClient.FetchAttachment, p.logger.Warn)
+	attachments, err := payload.ExtractAttachments(parts, gmailMsg.Id, p.mailClient.FetchAttachment, p.logger.Warn)
 	if err != nil {
 		p.logger.Warn("extract attachments failed", "error", err)
 		attachments = []payload.AttachmentInfo{}
 	}
 
 	// Build payload map
-	payloadMap := payload.BuildPayload(bodyText, headers, attachments)
+	payloadMap := payload.BuildPayload(bodyText, headers, attachments, bodyHTML)
 
 	// Convert to PayloadData
 	return p.convertMapToPayloadData(payloadMap)
@@ -194,36 +201,15 @@ func (p *Processor) convertMapToPayloadData(m map[string]interface{}) (forwarder
 			data.Data.Body = body
 		}
 
-		if headers, ok := dataMap["headers"].([]interface{}); ok {
-			data.Data.Headers = make([]map[string]string, 0, len(headers))
-			for _, h := range headers {
-				if headerMap, ok := h.(map[string]interface{}); ok {
-					header := make(map[string]string)
-					if key, ok := headerMap["key"].(string); ok {
-						header["key"] = key
-					}
-					if value, ok := headerMap["value"].(string); ok {
-						header["value"] = value
-					}
-					data.Data.Headers = append(data.Data.Headers, header)
-				}
-			}
+		if bodyHTML, ok := dataMap["body_html"].(string); ok {
+			data.Data.BodyHTML = bodyHTML
 		}
 
-		if attachments, ok := dataMap["attachments"].([]interface{}); ok {
-			data.Data.Attachments = make([]map[string]string, 0, len(attachments))
-			for _, a := range attachments {
-				if attMap, ok := a.(map[string]interface{}); ok {
-					att := make(map[string]string)
-					if name, ok := attMap["name"].(string); ok {
-						att["name"] = name
-					}
-					if base64, ok := attMap["base64"].(string); ok {
-						att["base64"] = base64
-					}
-					data.Data.Attachments = append(data.Data.Attachments, att)
-				}
-			}
+		if headers, ok := dataMap["headers"].([]map[string]string); ok {
+			data.Data.Headers = headers
+		}
+		if attachments, ok := dataMap["attachments"].([]map[string]string); ok {
+			data.Data.Attachments = attachments
 		}
 	}
 

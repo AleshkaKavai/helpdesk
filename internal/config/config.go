@@ -26,6 +26,7 @@ type TokenConfig struct {
 type RunConfig struct {
 	Timeout  time.Duration `mapstructure:"timeout"`
 	CountRun int           `mapstructure:"count_run"`
+	Closed   bool          `mapstructure:"closed"`
 }
 
 type LogConfig struct {
