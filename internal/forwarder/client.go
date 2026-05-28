@@ -58,7 +58,7 @@ type PayloadMessageData struct {
 
 // Forward sends payload with exponential backoff retry
 func (fc *Client) Forward(ctx context.Context, log *logger.CloseableLogger, payload PayloadData) error {
-	log.Debug("Forwarding payload", "payload", payload)
+	log.Info("Forwarding payload", "payload", payload)
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal payload: %w", err)
@@ -142,7 +142,7 @@ func (fc *Client) send(ctx context.Context, body []byte) (*http.Response, error)
 	if err != nil {
 		fc.logger.Warn("Failed to read response body: %v", err)
 	} else if len(respBody) > 0 {
-		fc.logger.Debug("Response body", "body", string(respBody))
+		fc.logger.Info("Response body", "body", string(respBody))
 	}
 
 	return resp, nil

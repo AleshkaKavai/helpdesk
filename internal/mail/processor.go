@@ -26,6 +26,12 @@ type Processor struct {
 	forwarder  *forwarder.Client
 	logger     *logger.CloseableLogger
 	config     *config.Config
+	messages   map[string]*MessageRecord
+}
+
+type MessageRecord struct {
+	message *GmailMessage
+	sending bool
 }
 
 // NewProcessor creates a new mail processor
@@ -40,6 +46,7 @@ func NewProcessor(
 		forwarder:  forwarder,
 		logger:     logger,
 		config:     cfg,
+		messages:   make(map[string]*MessageRecord),
 	}
 }
 
@@ -88,32 +95,61 @@ func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMa
 		return err
 	}
 
-	if len(msgs) == 0 {
+	for _, m := range msgs {
+		if m == nil || m.MessageID == "" {
+			continue
+		}
+		if _, ok := p.messages[m.MessageID]; ok {
+			continue
+		}
+		mes := MessageRecord{
+			message: m,
+			sending: false,
+		}
+		p.messages[m.MessageID] = &mes
+	}
+
+	if len(p.messages) == 0 {
 		return nil
 	}
 
-	p.logger.Info("Processing messages", "count", len(msgs))
+	p.logger.Info("Processing messages", "count", len(p.messages))
 
-	for _, m := range msgs {
+	for _, m := range p.messages {
 		if ctx.Err() != nil {
 			break
 		}
 
-		if m == nil || m.MessageID == "" {
+		if m.message == nil || m.message.MessageID == "" {
 			continue
 		}
 
-		// Process and forward
-		if err := p.processAndForwardMessage(ctx, m.MessageID); err != nil {
-			p.logger.Warn("Failed to forward message", "message_id", m.MessageID, "error", err)
-			continue
+		if !m.sending {
+
+			// Process and forward
+			if err := p.processAndForwardMessage(ctx, m.message.MessageID); err != nil {
+				p.logger.Warn("Failed to forward message", "message_id", m.message.MessageID, "error", err)
+				continue
+			}
+
+			m.sending = true
 		}
 
 		// Mark as read
-		if err := p.mailClient.MarkAsRead(ctx, m.MessageID); err != nil {
-			p.logger.Warn("Failed to mark as read", "message_id", m.MessageID, "error", err)
+		if err := p.mailClient.MarkAsRead(ctx, m.message.MessageID); err != nil {
+			p.logger.Warn("Failed to mark as read", "message_id", m.message.MessageID, "error", err)
+			continue
+		}
+		// Clear message from processor
+		if err := p.ClearMessages(m.message.MessageID); err != nil {
+			p.logger.Warn("Failed to clear message", "message_id", m.message.MessageID, "error", err)
 		}
 	}
+	return nil
+}
+
+func (p *Processor) ClearMessages(id string) error {
+	delete(p.messages, id)
 	return nil
 }
 
@@ -130,7 +166,7 @@ func (p *Processor) processAndForwardMessage(ctx context.Context, messageID stri
 	}
 
 	// Build payload from message
-	payloadData, err := p.buildMessagePayload(ctx, full)
+	payloadData, err := p.buildMessagePayload(ctx, full.(*gmail.Message))
 	if err != nil {
 		p.logger.Warn("Failed to build payload", "message_id", messageID, "error", err)
 		return err
@@ -146,14 +182,7 @@ func (p *Processor) processAndForwardMessage(ctx context.Context, messageID stri
 }
 
 // buildMessagePayload builds a forwarding payload from a Gmail message
-func (p *Processor) buildMessagePayload(ctx context.Context, full interface{}) (forwarder.PayloadData, error) {
-	// Ensure we have the expected *gmail.Message type
-	gmailMsg, ok := full.(*gmail.Message)
-	if !ok {
-		p.logger.Warn("unexpected message type", "type", fmt.Sprintf("%T", full))
-		return forwarder.PayloadData{}, fmt.Errorf("invalid message type: %T", full)
-	}
-
+func (p *Processor) buildMessagePayload(ctx context.Context, gmailMsg *gmail.Message) (forwarder.PayloadData, error) {
 	// Parse message to get body text
 	parsed, err := p.mailClient.ParseMessage(ctx, gmailMsg)
 	if err != nil {
@@ -169,20 +198,34 @@ func (p *Processor) buildMessagePayload(ctx context.Context, full interface{}) (
 
 	// Extract headers
 	headers := payload.ExtractHeaders(gmailMsg.Payload)
+	p.logger.Debug("buildMessagePayload: Headers extracted", "count", len(headers))
+	for i, h := range headers {
+		p.logger.Debug("buildMessagePayload: Header detail", "index", i, "key", h.Key, "value_length", len(h.Value))
+	}
 
 	// Extract attachments
 	parts := []*gmail.MessagePart(nil)
 	if gmailMsg.Payload != nil {
 		parts = gmailMsg.Payload.Parts
+		p.logger.Debug("buildMessagePayload: Message has payload parts", "parts_count", len(parts))
+	} else {
+		p.logger.Debug("buildMessagePayload: Message payload is nil")
 	}
 	attachments, err := payload.ExtractAttachments(parts, gmailMsg.Id, p.mailClient.FetchAttachment, p.logger.Warn)
 	if err != nil {
 		p.logger.Warn("extract attachments failed", "error", err)
 		attachments = []payload.AttachmentInfo{}
 	}
+	p.logger.Debug("buildMessagePayload: Attachments extracted", "count", len(attachments))
+	for i, a := range attachments {
+		p.logger.Debug("buildMessagePayload: Attachment detail", "index", i, "name", a.Name, "content_id", a.ContentId, "base64_length", len(a.Base64))
+	}
 
 	// Build payload map
 	payloadMap := payload.BuildPayload(bodyText, headers, attachments, bodyHTML)
+	p.logger.Debug("buildMessagePayload: Payload map created",
+		"headers_count", len(headers),
+		"attachments_count", len(attachments))
 
 	// Convert to PayloadData
 	return p.convertMapToPayloadData(payloadMap)
@@ -205,13 +248,29 @@ func (p *Processor) convertMapToPayloadData(m map[string]interface{}) (forwarder
 			data.Data.BodyHTML = bodyHTML
 		}
 
+		// Process headers - convert from []interface{} to []map[string]string
+		// Always initialize as empty slice to avoid null in JSON
+		data.Data.Headers = make([]map[string]string, 0)
 		if headers, ok := dataMap["headers"].([]map[string]string); ok {
 			data.Data.Headers = headers
+		} else {
+			// на случай, если массив отсутствует или тип не тот — оставляем пустой слайс
+			data.Data.Headers = make([]map[string]string, 0)
 		}
+
+		// Process attachments - convert from []interface{} to []map[string]string
+		// Always initialize as empty slice to avoid null in JSON
+		data.Data.Attachments = make([]map[string]string, 0)
 		if attachments, ok := dataMap["attachments"].([]map[string]string); ok {
 			data.Data.Attachments = attachments
+		} else {
+			data.Data.Attachments = make([]map[string]string, 0)
 		}
+	} else {
+		p.logger.Error("convertMapToPayloadData: data field not found or wrong type", "type", fmt.Sprintf("%T", m["data"]))
 	}
+
+	fmt.Println(json.Marshal(data))
 
 	return data, nil
 }

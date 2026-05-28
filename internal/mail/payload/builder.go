@@ -10,8 +10,9 @@ import (
 
 // AttachmentInfo represents attachment metadata and content
 type AttachmentInfo struct {
-	Name   string
-	Base64 string
+	Name      string
+	Base64    string
+	ContentId []string
 }
 
 // HeaderInfo represents email header key-value pair
@@ -60,10 +61,19 @@ func walkParts(
 				continue
 			}
 
+			var contentIds []string
+
+			hi := ExtractHeaders(p)
+
+			if hi != nil {
+				contentIds = append(contentIds, FindHeaderValues(hi, "X-Attachment-Id")...)
+			}
+
 			b64 := decodeAndEncodeBase64(raw)
 			onAttachmentFn(AttachmentInfo{
-				Name:   p.Filename,
-				Base64: b64,
+				Name:      p.Filename,
+				Base64:    b64,
+				ContentId: contentIds,
 			})
 		}
 
@@ -125,6 +135,17 @@ func FindHeaderValue(headers []HeaderInfo, key string) string {
 	return ""
 }
 
+func FindHeaderValues(headers []HeaderInfo, key string) []string {
+	var results []string
+	keyLower := strings.ToLower(key)
+	for _, h := range headers {
+		if strings.ToLower(h.Key) == keyLower {
+			results = append(results, h.Value)
+		}
+	}
+	return results
+}
+
 // BuildPayload constructs the JSON structure for forwarding
 func BuildPayload(bodyText string, headers []HeaderInfo, attachments []AttachmentInfo, body_html string) map[string]interface{} {
 	// Convert headers to map format
@@ -139,10 +160,15 @@ func BuildPayload(bodyText string, headers []HeaderInfo, attachments []Attachmen
 	// Convert attachments to map format
 	attachmentMaps := make([]map[string]string, 0, len(attachments))
 	for _, a := range attachments {
-		attachmentMaps = append(attachmentMaps, map[string]string{
+		attMap := map[string]string{
 			"name":   a.Name,
 			"base64": a.Base64,
-		})
+		}
+		// Add content_id if available (used for inline images)
+		if len(a.ContentId) != 0 {
+			attMap["content_id"] = strings.Join(a.ContentId, ",")
+		}
+		attachmentMaps = append(attachmentMaps, attMap)
 	}
 
 	return map[string]interface{}{

@@ -50,3 +50,4 @@ doc/current tz
 doc/docker-compose.yml
 .gitignore
 doc/*
+log/*
