@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/api/gmail/v1"
@@ -68,6 +69,8 @@ func (p *Processor) ProcessMailLoop(ctx context.Context) error {
 		pollInterval = DefaultPollInterval
 	}
 
+	p.logger.Info("Mail processor configured", "poll_interval", pollInterval.String(), "max_mails", maxMails, "max_mail_age_hours", maxHours, "count_run", p.config.RunConfig.CountRun)
+
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
@@ -80,8 +83,9 @@ func (p *Processor) ProcessMailLoop(ctx context.Context) error {
 			err := p.processPendingMails(ctx, maxHours, maxMails)
 			if err != nil {
 				p.logger.Warn("Failed to process pending mails", "error", err)
-				return err
+				continue
 			}
+			p.logger.Debug("Mail processor tick completed", "iteration", i+1, "count_run", p.config.RunConfig.CountRun)
 		}
 	}
 	return nil
@@ -94,26 +98,30 @@ func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMa
 		p.logger.Warn("Failed to fetch messages", "error", err)
 		return err
 	}
+	p.logger.Debug("Fetched unread messages", "count", len(msgs), "max_hours", maxHours, "max_mails", maxMails)
 
 	for _, m := range msgs {
 		if m == nil || m.MessageID == "" {
 			continue
 		}
+
 		if _, ok := p.messages[m.MessageID]; ok {
 			continue
 		}
-		mes := MessageRecord{
+		// Create new struct instance for each message to avoid pointer-to-loop-variable bug
+		p.messages[m.MessageID] = &MessageRecord{
 			message: m,
 			sending: false,
 		}
-		p.messages[m.MessageID] = &mes
 	}
+
+	p.logger.Debug("Queued new unread messages for processing", "queued_total", len(p.messages))
 
 	if len(p.messages) == 0 {
 		return nil
 	}
 
-	p.logger.Info("Processing messages", "count", len(p.messages))
+	p.logger.Debug("Processing messages", "count", len(p.messages))
 
 	for _, m := range p.messages {
 		if ctx.Err() != nil {
@@ -125,30 +133,34 @@ func (p *Processor) processPendingMails(ctx context.Context, maxHours int, maxMa
 		}
 
 		if !m.sending {
-
 			// Process and forward
 			if err := p.processAndForwardMessage(ctx, m.message.MessageID); err != nil {
+				// If message was removed/moved on the server, treat as non-fatal and remove from queue
+				if strings.Contains(err.Error(), "message not found") {
+					p.logger.Debug("Message not found on server, removing from queue", "message_id", m.message.MessageID)
+					_ = p.DeleteMessage(m.message.MessageID)
+					continue
+				}
 				p.logger.Warn("Failed to forward message", "message_id", m.message.MessageID, "error", err)
 				continue
 			}
-
 			m.sending = true
 		}
-
+		continue
 		// Mark as read
 		if err := p.mailClient.MarkAsRead(ctx, m.message.MessageID); err != nil {
 			p.logger.Warn("Failed to mark as read", "message_id", m.message.MessageID, "error", err)
 			continue
 		}
 		// Clear message from processor
-		if err := p.ClearMessages(m.message.MessageID); err != nil {
+		if err := p.DeleteMessage(m.message.MessageID); err != nil {
 			p.logger.Warn("Failed to clear message", "message_id", m.message.MessageID, "error", err)
 		}
 	}
 	return nil
 }
 
-func (p *Processor) ClearMessages(id string) error {
+func (p *Processor) DeleteMessage(id string) error {
 	delete(p.messages, id)
 	return nil
 }
@@ -165,15 +177,15 @@ func (p *Processor) processAndForwardMessage(ctx context.Context, messageID stri
 		return fmt.Errorf("empty message")
 	}
 
-	// Build payload from message
-	payloadData, err := p.buildMessagePayload(ctx, full.(*gmail.Message))
+	// Build payload from message (handles both *gmail.Message and *GmailMessage)
+	payloadData, err := p.buildMessagePayload(ctx, full)
 	if err != nil {
 		p.logger.Warn("Failed to build payload", "message_id", messageID, "error", err)
 		return err
 	}
 
 	// Send to endpoint
-	if err := p.forwarder.Forward(ctx, p.logger, payloadData); err != nil {
+	if err := p.forwarder.Forward(ctx, p.config, p.logger, payloadData); err != nil {
 		return fmt.Errorf("forward payload: %w", err)
 	}
 
@@ -181,14 +193,29 @@ func (p *Processor) processAndForwardMessage(ctx context.Context, messageID stri
 	return nil
 }
 
-// buildMessagePayload builds a forwarding payload from a Gmail message
-func (p *Processor) buildMessagePayload(ctx context.Context, gmailMsg *gmail.Message) (forwarder.PayloadData, error) {
-	// Parse message to get body text
-	parsed, err := p.mailClient.ParseMessage(ctx, gmailMsg)
-	if err != nil {
-		p.logger.Warn("parse message failed", "error", err)
+// buildMessagePayload builds a forwarding payload from a mail message
+// Accepts either *gmail.Message (Gmail API) or *GmailMessage (IMAP, already parsed)
+func (p *Processor) buildMessagePayload(ctx context.Context, rawMsg interface{}) (forwarder.PayloadData, error) {
+	var parsed *GmailMessage
+	var err error
+
+	fmt.Println(rawMsg)
+
+	// Handle both Gmail API and IMAP message types
+	if gmailMsg, ok := rawMsg.(*gmail.Message); ok {
+		// Gmail API message - needs parsing
+		parsed, err = p.mailClient.ParseMessage(ctx, gmailMsg)
+		if err != nil {
+			p.logger.Warn("parse Gmail message failed", "error", err)
+		}
+	} else if gmailMsg, ok := rawMsg.(*GmailMessage); ok {
+		// IMAP message - already parsed
+		parsed = gmailMsg
+	} else {
+		return forwarder.PayloadData{}, fmt.Errorf("unsupported message type: %T", rawMsg)
 	}
 
+	subject := parsed.Subject
 	bodyText := ""
 	bodyHTML := ""
 	if parsed != nil {
@@ -196,33 +223,49 @@ func (p *Processor) buildMessagePayload(ctx context.Context, gmailMsg *gmail.Mes
 		bodyHTML = parsed.HTML
 	}
 
-	// Extract headers
-	headers := payload.ExtractHeaders(gmailMsg.Payload)
-	p.logger.Debug("buildMessagePayload: Headers extracted", "count", len(headers))
-	for i, h := range headers {
-		p.logger.Debug("buildMessagePayload: Header detail", "index", i, "key", h.Key, "value_length", len(h.Value))
-	}
+	// Extract headers and attachments based on message type
+	var headers []payload.HeaderInfo
+	var attachments []payload.AttachmentInfo
 
-	// Extract attachments
-	parts := []*gmail.MessagePart(nil)
-	if gmailMsg.Payload != nil {
-		parts = gmailMsg.Payload.Parts
-		p.logger.Debug("buildMessagePayload: Message has payload parts", "parts_count", len(parts))
-	} else {
-		p.logger.Debug("buildMessagePayload: Message payload is nil")
-	}
-	attachments, err := payload.ExtractAttachments(parts, gmailMsg.Id, p.mailClient.FetchAttachment, p.logger.Warn)
-	if err != nil {
-		p.logger.Warn("extract attachments failed", "error", err)
-		attachments = []payload.AttachmentInfo{}
-	}
-	p.logger.Debug("buildMessagePayload: Attachments extracted", "count", len(attachments))
-	for i, a := range attachments {
-		p.logger.Debug("buildMessagePayload: Attachment detail", "index", i, "name", a.Name, "content_id", a.ContentId, "base64_length", len(a.Base64))
+	if gmailAPIMsg, ok := rawMsg.(*gmail.Message); ok {
+		// Gmail API message - extract from raw message
+		headers = payload.ExtractHeaders(gmailAPIMsg.Payload)
+		p.logger.Debug("buildMessagePayload: Headers extracted", "count", len(headers))
+		for i, h := range headers {
+			p.logger.Debug("buildMessagePayload: Header detail", "index", i, "key", h.Key, "value_length", len(h.Value))
+		}
+
+		// Extract attachments
+		parts := []*gmail.MessagePart(nil)
+		if gmailAPIMsg.Payload != nil {
+			parts = gmailAPIMsg.Payload.Parts
+			p.logger.Debug("buildMessagePayload: Message has payload parts", "parts_count", len(parts))
+		} else {
+			p.logger.Debug("buildMessagePayload: Message payload is nil")
+		}
+		var err error
+		attachments, err = payload.ExtractAttachments(parts, gmailAPIMsg.Id, p.mailClient.FetchAttachment, p.logger.Warn)
+		if err != nil {
+			p.logger.Warn("extract attachments failed", "error", err)
+			attachments = []payload.AttachmentInfo{}
+		}
+	} else if imapMsg, ok := rawMsg.(*GmailMessage); ok {
+		// IMAP message - already parsed, use parsed headers and attachments
+		headers = imapMsg.Headers
+		if imapMsg.Attachments != nil {
+			for _, att := range imapMsg.Attachments {
+				attachments = append(attachments, payload.AttachmentInfo{
+					Name:      att.Filename,
+					Base64:    string(att.Data),
+					ContentId: []string{att.ContentID},
+				})
+			}
+		}
+		p.logger.Debug("buildMessagePayload: IMAP message attachments", "count", len(attachments))
 	}
 
 	// Build payload map
-	payloadMap := payload.BuildPayload(bodyText, headers, attachments, bodyHTML)
+	payloadMap := payload.BuildPayload(subject, bodyText, headers, attachments, bodyHTML)
 	p.logger.Debug("buildMessagePayload: Payload map created",
 		"headers_count", len(headers),
 		"attachments_count", len(attachments))
@@ -248,6 +291,10 @@ func (p *Processor) convertMapToPayloadData(m map[string]interface{}) (forwarder
 			data.Data.BodyHTML = bodyHTML
 		}
 
+		if subject, ok := dataMap["subject"].(string); ok {
+			data.Data.Subject = subject
+		}
+
 		// Process headers - convert from []interface{} to []map[string]string
 		// Always initialize as empty slice to avoid null in JSON
 		data.Data.Headers = make([]map[string]string, 0)
@@ -269,8 +316,6 @@ func (p *Processor) convertMapToPayloadData(m map[string]interface{}) (forwarder
 	} else {
 		p.logger.Error("convertMapToPayloadData: data field not found or wrong type", "type", fmt.Sprintf("%T", m["data"]))
 	}
-
-	fmt.Println(json.Marshal(data))
 
 	return data, nil
 }

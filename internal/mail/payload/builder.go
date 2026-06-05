@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"strings"
 
+	"github.com/alexeidkl/helpdesk/internal/base"
 	gmail "google.golang.org/api/gmail/v1"
 )
 
@@ -117,7 +118,7 @@ func ExtractHeaders(payload *gmail.MessagePart) []HeaderInfo {
 		if h != nil && h.Name != "" {
 			headers = append(headers, HeaderInfo{
 				Key:   h.Name,
-				Value: h.Value,
+				Value: base.ExtractFromBrackets(h.Value),
 			})
 		}
 	}
@@ -147,7 +148,7 @@ func FindHeaderValues(headers []HeaderInfo, key string) []string {
 }
 
 // BuildPayload constructs the JSON structure for forwarding
-func BuildPayload(bodyText string, headers []HeaderInfo, attachments []AttachmentInfo, body_html string) map[string]interface{} {
+func BuildPayload(subject, bodyText string, headers []HeaderInfo, attachments []AttachmentInfo, body_html string) map[string]interface{} {
 	// Convert headers to map format
 	headerMaps := make([]map[string]string, 0, len(headers))
 	for _, h := range headers {
@@ -174,6 +175,7 @@ func BuildPayload(bodyText string, headers []HeaderInfo, attachments []Attachmen
 	return map[string]interface{}{
 		"action": "add",
 		"data": map[string]interface{}{
+			"subject":     subject,
 			"body":        bodyText,
 			"headers":     headerMaps,
 			"attachments": attachmentMaps,

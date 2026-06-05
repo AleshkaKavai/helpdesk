@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"mime"
+	"net/mail"
 	"strings"
 
+	"github.com/alexeidkl/helpdesk/internal/mail/payload"
 	"google.golang.org/api/gmail/v1"
 )
 
@@ -28,6 +31,7 @@ type GmailMessage struct {
 	HTML         string
 	Attachments  []Part
 	InlineImages map[string][]byte // ContentID -> data
+	Headers      []payload.HeaderInfo
 	Date         string
 }
 
@@ -36,6 +40,60 @@ type Parser struct {
 	inlineImages map[string][]byte
 	plainText    string
 	html         string
+}
+
+func decodeHeaderValue(value string) string {
+	if value == "" {
+		return ""
+	}
+
+	decoded, err := new(mime.WordDecoder).DecodeHeader(value)
+	if err != nil {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(decoded)
+}
+
+func formatAddress(addr *mail.Address) string {
+	if addr == nil {
+		return ""
+	}
+
+	if addr.Name == "" {
+		return strings.TrimSpace(addr.Address)
+	}
+
+	return strings.TrimSpace(fmt.Sprintf("%s <%s>", addr.Name, addr.Address))
+}
+
+func parseAddressList(headerValue string) []string {
+	cleanValue := decodeHeaderValue(headerValue)
+	if cleanValue == "" {
+		return nil
+	}
+
+	addresses, err := mail.ParseAddressList(cleanValue)
+	if err != nil {
+		return []string{strings.TrimSpace(cleanValue)}
+	}
+
+	result := make([]string, 0, len(addresses))
+	for _, addr := range addresses {
+		formatted := formatAddress(addr)
+		if formatted != "" {
+			result = append(result, formatted)
+		}
+	}
+	return result
+}
+
+func parseAddress(headerValue string) string {
+	addresses := parseAddressList(headerValue)
+	fmt.Println("Parsed addresses:", addresses)
+	if len(addresses) == 0 {
+		return ""
+	}
+	return addresses[0]
 }
 
 // NewParser создаёт новый парсер
@@ -63,6 +121,7 @@ func (p *Parser) Parse(ctx context.Context, msg *gmail.Message) (*GmailMessage, 
 		Attachments:  []Part{},
 		InlineImages: make(map[string][]byte),
 		To:           []string{},
+		Headers:      []payload.HeaderInfo{},
 	}
 
 	// If no payload, return empty result
@@ -72,13 +131,17 @@ func (p *Parser) Parse(ctx context.Context, msg *gmail.Message) (*GmailMessage, 
 
 	// Parse headers
 	for _, header := range msg.Payload.Headers {
+		if header == nil {
+			continue
+		}
+		result.Headers = append(result.Headers, payload.HeaderInfo{Key: header.Name, Value: header.Value})
 		switch header.Name {
 		case "From":
-			result.From = header.Value
+			result.From = parseAddress(header.Value)
 		case "To":
-			result.To = append(result.To, header.Value)
+			result.To = append(result.To, parseAddressList(header.Value)...)
 		case "Subject":
-			result.Subject = header.Value
+			result.Subject = decodeHeaderValue(header.Value)
 		case "Date":
 			result.Date = header.Value
 		}

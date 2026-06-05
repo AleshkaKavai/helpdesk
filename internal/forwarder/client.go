@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/alexeidkl/helpdesk/internal/config"
 	"github.com/alexeidkl/helpdesk/internal/logger"
 )
 
@@ -45,11 +46,13 @@ func NewClient(endpoint string, logger *logger.CloseableLogger) *Client {
 
 // PayloadData represents the JSON data structure to send
 type PayloadData struct {
-	Action string             `json:"action"`
-	Data   PayloadMessageData `json:"data"`
+	Action   string             `json:"action"`
+	Data     PayloadMessageData `json:"data"`
+	MailType string             `json:"mail_type"`
 }
 
 type PayloadMessageData struct {
+	Subject     string              `json:"subject"`
 	Body        string              `json:"body"`
 	BodyHTML    string              `json:"body_html"`
 	Headers     []map[string]string `json:"headers"`
@@ -57,7 +60,8 @@ type PayloadMessageData struct {
 }
 
 // Forward sends payload with exponential backoff retry
-func (fc *Client) Forward(ctx context.Context, log *logger.CloseableLogger, payload PayloadData) error {
+func (fc *Client) Forward(ctx context.Context, cnfg *config.Config, log *logger.CloseableLogger, payload PayloadData) error {
+	payload.MailType = cnfg.Helpdesk.MailProvider
 	log.Info("Forwarding payload", "payload", payload)
 	b, err := json.Marshal(payload)
 	if err != nil {

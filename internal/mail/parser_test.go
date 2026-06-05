@@ -52,6 +52,43 @@ func TestParser_Parse_SimpleMessage(t *testing.T) {
 	}
 }
 
+func TestParser_Parse_DecodesEncodedAddressHeaders(t *testing.T) {
+	ctx := context.Background()
+	parser := NewParser()
+
+	msg := &gmail.Message{
+		Id: "encoded-address-test",
+		Payload: &gmail.MessagePart{
+			Headers: []*gmail.MessagePartHeader{
+				{Name: "From", Value: "=?UTF-8?B?0JDQu9C10LrRgdC10Lkg0JPRg9GA0YzQtdCy?= <guriev@dk-lab.ru>"},
+				{Name: "To", Value: "=?UTF-8?B?0KLQtdGB0YI=?= <recipient@example.com>"},
+				{Name: "Subject", Value: "Encoded Subject"},
+			},
+			MimeType: "text/plain",
+			Body: &gmail.MessagePartBody{
+				Data: encodeBase64("Hello encoded addresses"),
+			},
+		},
+	}
+
+	result, err := parser.Parse(ctx, msg)
+	if err != nil {
+		t.Fatalf("Parse() failed: %v", err)
+	}
+
+	if result.From != "Алексей Гурьев <guriev@dk-lab.ru>" {
+		t.Errorf("Expected decoded From 'Алексей Гурьев <guriev@dk-lab.ru>', got '%s'", result.From)
+	}
+
+	if len(result.To) != 1 || result.To[0] != "Тест <recipient@example.com>" {
+		t.Errorf("Expected decoded To ['Тест <recipient@example.com>'], got %#v", result.To)
+	}
+
+	if result.Subject != "Encoded Subject" {
+		t.Errorf("Expected Subject 'Encoded Subject', got '%s'", result.Subject)
+	}
+}
+
 func TestParser_Parse_MultipartMessage(t *testing.T) {
 	ctx := context.Background()
 	parser := NewParser()

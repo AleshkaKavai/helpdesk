@@ -6,10 +6,11 @@ import (
 	"net/http"
 
 	"github.com/alexeidkl/helpdesk/internal/config"
+	"github.com/alexeidkl/helpdesk/internal/logger"
 )
 
 // NewMailClient creates appropriate mail client based on configuration
-func NewMailClient(ctx context.Context, cfg *config.Config, oauthClient *http.Client) (MailClient, error) {
+func NewMailClient(ctx context.Context, cfg *config.Config, log *logger.CloseableLogger, oauthClient *http.Client) (MailClient, error) {
 	provider := cfg.Helpdesk.MailProvider
 	if provider == "" {
 		provider = "gmail" // default to gmail for backward compatibility
@@ -19,7 +20,7 @@ func NewMailClient(ctx context.Context, cfg *config.Config, oauthClient *http.Cl
 	case "gmail":
 		return NewGmailClientFromConfig(ctx, cfg, oauthClient)
 	case "imap":
-		return NewIMAPClientFromConfig(cfg)
+		return NewIMAPClientFromConfig(cfg, log)
 	default:
 		return nil, fmt.Errorf("unknown mail provider: %s", provider)
 	}
@@ -34,7 +35,7 @@ func NewGmailClientFromConfig(ctx context.Context, cfg *config.Config, oauthClie
 }
 
 // NewIMAPClientFromConfig creates IMAP client from config
-func NewIMAPClientFromConfig(cfg *config.Config) (MailClient, error) {
+func NewIMAPClientFromConfig(cfg *config.Config, log *logger.CloseableLogger) (MailClient, error) {
 	if cfg.Helpdesk.ImapServer == "" {
 		return nil, fmt.Errorf("imap_server not configured")
 	}
@@ -54,5 +55,5 @@ func NewIMAPClientFromConfig(cfg *config.Config) (MailClient, error) {
 		Folder:   cfg.Helpdesk.MailFolder,
 	}
 
-	return NewIMAPClient(imapConfig), nil
+	return NewIMAPClient(imapConfig, log), nil
 }

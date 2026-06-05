@@ -54,7 +54,7 @@ func (a *App) Run(ctx context.Context) error {
 	if a.Config.Helpdesk.MailProvider == "imap" {
 		a.Logger.Info("Initializing IMAP mail client")
 		// IMAP doesn't need OAuth
-		mailClient, err = mail.NewMailClient(ctx, a.Config, nil)
+		mailClient, err = mail.NewMailClient(ctx, a.Config, a.Logger, nil)
 	} else {
 		a.Logger.Info("Initializing Gmail OAuth client")
 		// Gmail needs OAuth
@@ -64,7 +64,7 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		a.Logger.Info("OAuth client created successfully")
-		mailClient, err = mail.NewMailClient(ctx, a.Config, oauthClient)
+		mailClient, err = mail.NewMailClient(ctx, a.Config, a.Logger, oauthClient)
 		if err != nil {
 			a.Logger.Error("Failed to create mail client", "error", err)
 			return err

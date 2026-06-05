@@ -3,14 +3,21 @@ package mail
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/mail"
+	"strings"
 	"time"
 
+	"github.com/alexeidkl/helpdesk/internal/logger"
+	"github.com/alexeidkl/helpdesk/internal/mail/parse"
+	"github.com/alexeidkl/helpdesk/internal/mail/payload"
 	"github.com/emersion/go-imap"
 	"github.com/emersion/go-imap/client"
 )
+
+var ErrMissingFrom = errors.New("line from not found")
 
 // IMAPClientConfig holds IMAP connection settings
 type IMAPClientConfig struct {
@@ -25,14 +32,15 @@ type IMAPClientConfig struct {
 // IMAPClient implements IMAP email client
 type IMAPClient struct {
 	config *IMAPClientConfig
+	log    *logger.CloseableLogger
 }
 
 // NewIMAPClient creates IMAP client
-func NewIMAPClient(config *IMAPClientConfig) *IMAPClient {
+func NewIMAPClient(config *IMAPClientConfig, log *logger.CloseableLogger) *IMAPClient {
 	if config.Folder == "" {
 		config.Folder = "INBOX"
 	}
-	return &IMAPClient{config: config}
+	return &IMAPClient{config: config, log: log}
 }
 
 // FetchRecentUnreadMessages fetches unread messages
@@ -74,7 +82,8 @@ func (ic *IMAPClient) FetchRecentUnreadMessages(ctx context.Context, maxHours in
 	seqSet.AddNum(uids...)
 
 	messages := make(chan *imap.Message, 10)
-	err = c.Fetch(seqSet, nil, messages)
+	fetchItems := []imap.FetchItem{imap.FetchEnvelope, imap.FetchUid, imap.FetchRFC822}
+	err = c.UidFetch(seqSet, fetchItems, messages)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
@@ -97,9 +106,9 @@ func (ic *IMAPClient) parseMessage(msg *imap.Message) *GmailMessage {
 	if msg == nil {
 		return nil
 	}
-
 	gmailMsg := &GmailMessage{
 		MessageID: fmt.Sprintf("%d", msg.Uid),
+		Headers:   []payload.HeaderInfo{},
 	}
 
 	if msg.Envelope != nil {
@@ -107,13 +116,15 @@ func (ic *IMAPClient) parseMessage(msg *imap.Message) *GmailMessage {
 		gmailMsg.Date = msg.Envelope.Date.Format("2006-01-02 15:04:05")
 		if len(msg.Envelope.From) > 0 {
 			gmailMsg.From = msg.Envelope.From[0].Address()
+		} else {
+			ic.log.Warn("missing From address in envelope")
 		}
 		for _, to := range msg.Envelope.To {
 			gmailMsg.To = append(gmailMsg.To, to.Address())
 		}
 	}
 
-	bodySection := msg.GetBody(nil)
+	bodySection := msg.GetBody(&imap.BodySectionName{})
 	if bodySection == nil {
 		return gmailMsg
 	}
@@ -123,10 +134,63 @@ func (ic *IMAPClient) parseMessage(msg *imap.Message) *GmailMessage {
 		return gmailMsg
 	}
 
-	data, _ := io.ReadAll(emailMsg.Body)
-	gmailMsg.PlainText = string(data)
+	localBody := new(strings.Builder)
+	if _, err := io.Copy(localBody, emailMsg.Body); err != nil {
+		ic.log.Warn("Failed to read email body", "error", err)
+	}
+
+	parsedBody, err := parseBody(localBody.String())
+	if err != nil {
+		ic.log.Warn("Failed to parse email body", "error", err)
+	} else {
+		gmailMsg.PlainText = parsedBody.TextBody
+		gmailMsg.HTML = parsedBody.HTMLBody
+		for _, att := range parsedBody.Attachments {
+			gmailMsg.Attachments = append(gmailMsg.Attachments, Part{
+				Filename:  att.Filename,
+				ContentID: att.ContentID,
+				Data:      att.Data,
+			})
+		}
+	}
+
+	// Fallback values from raw headers when envelope data is missing or incomplete.
+	if gmailMsg.From == "" {
+		gmailMsg.From = parseAddress(emailMsg.Header.Get("From"))
+		if gmailMsg.From == "" {
+			gmailMsg.From = decodeHeaderValue(emailMsg.Header.Get("From"))
+		}
+	}
+	if gmailMsg.Subject == "" {
+		gmailMsg.Subject = decodeHeaderValue(emailMsg.Header.Get("Subject"))
+	}
+	if gmailMsg.Date == "" {
+		gmailMsg.Date = emailMsg.Header.Get("Date")
+	}
+	if len(gmailMsg.To) == 0 {
+		gmailMsg.To = parseAddressList(emailMsg.Header.Get("To"))
+	}
+	if len(gmailMsg.To) == 0 {
+		gmailMsg.To = parseAddressList(emailMsg.Header.Get("Cc"))
+	}
+
+	for key, values := range emailMsg.Header {
+		for _, value := range values {
+			// Decode RFC2047 encoded header values for cleanliness (e.g. "=?UTF-8?B?...?=")
+			decoded := decodeHeaderValue(value)
+			gmailMsg.Headers = append(gmailMsg.Headers, payload.HeaderInfo{Key: key, Value: decoded})
+		}
+	}
 
 	return gmailMsg
+}
+
+func parseBody(rawBody string) (*parse.ParsedEmail, error) {
+	parseBody, err := parse.ParseEmail(rawBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse email body: %w", err)
+	}
+	return parseBody, nil
 }
 
 // MarkAsRead marks message as read
@@ -143,7 +207,9 @@ func (ic *IMAPClient) MarkAsRead(ctx context.Context, messageID string) error {
 	}
 
 	var uid uint32
-	fmt.Sscanf(messageID, "%d", &uid)
+	if _, err := fmt.Sscanf(messageID, "%d", &uid); err != nil {
+		return fmt.Errorf("invalid message id %q: %w", messageID, err)
+	}
 
 	seqSet := new(imap.SeqSet)
 	seqSet.AddNum(uid)
@@ -165,7 +231,7 @@ func (ic *IMAPClient) dial() (*client.Client, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
+		return nil, fmt.Errorf("dial %q (tls=%t): %w", ic.config.Server, ic.config.UseTLS, err)
 	}
 
 	if err := c.Login(ic.config.Username, ic.config.Password); err != nil {
@@ -191,13 +257,17 @@ func (ic *IMAPClient) FetchMessageWithAttachments(ctx context.Context, messageID
 	}
 
 	var uid uint32
-	fmt.Sscanf(messageID, "%d", &uid)
+	if _, err := fmt.Sscanf(messageID, "%d", &uid); err != nil {
+		return nil, fmt.Errorf("invalid message id %q: %w", messageID, err)
+	}
 
 	seqSet := new(imap.SeqSet)
 	seqSet.AddNum(uid)
 
 	messages := make(chan *imap.Message, 1)
-	err = c.Fetch(seqSet, nil, messages)
+	fetchItems := []imap.FetchItem{imap.FetchEnvelope, imap.FetchUid, imap.FetchRFC822}
+	// Use UidFetch because we pass UIDs (parsed from stored MessageID).
+	err = c.UidFetch(seqSet, fetchItems, messages)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}

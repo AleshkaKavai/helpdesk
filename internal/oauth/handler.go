@@ -17,8 +17,8 @@ import (
 
 const (
 	DefaultAuthTimeout        = 3 * time.Minute
-	AuthServerPort            = ":8080"
-	AuthServerHost            = "localhost"
+	AuthServerPort            = ""
+	AuthServerHost            = ""
 	AuthCallbackPath          = "/"
 	GmailAuthScope            = "https://www.googleapis.com/auth/gmail.modify"
 	AuthServerShutdownTimeout = 5 * time.Second
@@ -137,7 +137,7 @@ func NewAuthCodeReader(logger *logger.CloseableLogger) auth.AuthCodeReader {
 		select {
 		case fullURL := <-handler.urlCh:
 			logger.Debug("OAuth callback received from channel", "url_length", len(fullURL))
-			code, err := extractAuthCode(fullURL)
+			code, err := extractAuthCode(logger, fullURL)
 			if err != nil {
 				logger.Error("Failed to extract auth code", "error", err, "url", fullURL)
 				return "", err
@@ -153,56 +153,52 @@ func NewAuthCodeReader(logger *logger.CloseableLogger) auth.AuthCodeReader {
 			logger.Warn("OAuth callback timeout reached", "timeout", DefaultAuthTimeout.String())
 			logger.Console("\n" + AuthTimeoutFallbackMsg)
 			logger.Info("Falling back to stdin input")
-			return readAuthCodeFromStdin()
+			return readAuthCodeFromStdin(logger)
 		}
 	}
 }
 
 // extractAuthCode extracts authorization code from callback URL
-func extractAuthCode(fullURL string) (string, error) {
-	fmt.Printf("[DEBUG] extractAuthCode: Parsing URL: %s\n", fullURL)
+func extractAuthCode(logger *logger.CloseableLogger, fullURL string) (string, error) {
+	logger.Debug("extractAuthCode: Parsing callback URL", "url", fullURL)
 	u, err := url.Parse(fullURL)
 	if err != nil {
-		fmt.Printf("[ERROR] extractAuthCode: Failed to parse URL: %v\n", err)
+		logger.Error("extractAuthCode: Failed to parse callback URL", "error", err, "url", fullURL)
 		return "", fmt.Errorf("parse URL: %w", err)
 	}
-	fmt.Printf("[DEBUG] extractAuthCode: URL parsed successfully, scheme=%s, host=%s, path=%s\n", u.Scheme, u.Host, u.Path)
+	logger.Debug("extractAuthCode: URL parsed successfully", "scheme", u.Scheme, "host", u.Host, "path", u.Path)
 
-	// Check for error first
 	if errMsg := u.Query().Get("error"); errMsg != "" {
 		errorDesc := u.Query().Get("error_description")
-		fmt.Printf("[ERROR] extractAuthCode: OAuth error detected: %s\n", errMsg)
+		logger.Error("extractAuthCode: OAuth error in callback", "error", errMsg, "error_description", errorDesc)
 		if errorDesc != "" {
-			fmt.Printf("[ERROR] extractAuthCode: Error description: %s\n", errorDesc)
 			return "", fmt.Errorf("OAuth error: %s - %s", errMsg, errorDesc)
 		}
 		return "", fmt.Errorf("OAuth error: %s", errMsg)
 	}
-	fmt.Printf("[DEBUG] extractAuthCode: No OAuth error in query\n")
 
 	code := u.Query().Get("code")
-	fmt.Printf("[DEBUG] extractAuthCode: Authorization code extracted, length=%d\n", len(code))
 	if code == "" {
-		fmt.Printf("[ERROR] extractAuthCode: No authorization code in callback URL: %s\n", fullURL)
+		logger.Error("extractAuthCode: No authorization code found in callback URL", "url", fullURL)
 		return "", fmt.Errorf("no authorization code in callback URL: %s", fullURL)
 	}
-
-	fmt.Printf("[DEBUG] extractAuthCode: Successfully extracted code\n")
+	logger.Debug("extractAuthCode: Successfully extracted authorization code", "code_length", len(code))
 	return code, nil
 }
 
 // readAuthCodeFromStdin prompts user to enter code manually
-func readAuthCodeFromStdin() (string, error) {
-	fmt.Println("[INFO] readAuthCodeFromStdin: Prompting user for manual code entry")
+func readAuthCodeFromStdin(logger *logger.CloseableLogger) (string, error) {
+	logger.Info("readAuthCodeFromStdin: Prompting user for manual code entry")
+	logger.Console(AuthManualEntryMsg)
+	logger.Debug("readAuthCodeFromStdin: Waiting for input")
+
 	var code string
-	fmt.Println(AuthManualEntryMsg)
-	fmt.Printf("[DEBUG] readAuthCodeFromStdin: Waiting for input...\n")
 	if _, err := fmt.Scan(&code); err != nil {
-		fmt.Printf("[ERROR] readAuthCodeFromStdin: Failed to read from stdin: %v\n", err)
+		logger.Error("readAuthCodeFromStdin: Failed to read from stdin", "error", err)
 		return "", fmt.Errorf("read from stdin: %w", err)
 	}
-	fmt.Printf("[DEBUG] readAuthCodeFromStdin: Code received, length=%d\n", len(code))
-	fmt.Printf("[INFO] readAuthCodeFromStdin: Successfully read code from stdin\n")
+	logger.Debug("readAuthCodeFromStdin: Code received", "code_length", len(code))
+	logger.Info("readAuthCodeFromStdin: Successfully read code from stdin")
 	return code, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime/debug"
 
 	"github.com/alexeidkl/helpdesk/internal/config"
 
@@ -39,18 +40,48 @@ func (c *CloseableLogger) Debug(msg string, keysAndValues ...interface{}) {
 
 func (c *CloseableLogger) Warn(msg string, keysAndValues ...interface{}) {
 	if c != nil && c.Logger != nil {
-		c.Logger.Warn(msg, keysAndValues...)
+		c.Logger.Warn(msg, appendStackIfNeeded(keysAndValues...)...)
+	}
+}
+
+func (c *CloseableLogger) WarnStack(msg string, keysAndValues ...interface{}) {
+	if c != nil && c.Logger != nil {
+		c.Logger.Warn(msg, append(keysAndValues, "stack", string(debug.Stack()))...)
 	}
 }
 
 func (c *CloseableLogger) Error(msg string, keysAndValues ...interface{}) {
 	if c != nil && c.Logger != nil {
-		c.Logger.Error(msg, keysAndValues...)
+		c.Logger.Error(msg, appendStackIfNeeded(keysAndValues...)...)
+	}
+}
+
+func (c *CloseableLogger) ErrorStack(msg string, keysAndValues ...interface{}) {
+	if c != nil && c.Logger != nil {
+		c.Logger.Error(msg, append(keysAndValues, "stack", string(debug.Stack()))...)
 	}
 }
 
 func (c *CloseableLogger) Console(msg string, keysAndValues ...interface{}) {
 	fmt.Fprintf(configWarnWriter, "%s: ", msg)
+}
+
+func appendStackIfNeeded(keysAndValues ...interface{}) []interface{} {
+	if len(keysAndValues)%2 != 0 {
+		return keysAndValues
+	}
+
+	for i := 0; i < len(keysAndValues); i += 2 {
+		key, ok := keysAndValues[i].(string)
+		if !ok {
+			continue
+		}
+		if key == "error" || key == "err" || key == "panic" {
+			return append(keysAndValues, "stack", string(debug.Stack()))
+		}
+	}
+
+	return keysAndValues
 }
 
 // Close closes the underlying closer if present and returns any error from it.

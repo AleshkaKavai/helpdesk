@@ -3,6 +3,7 @@ package graceful
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"time"
 )
 
@@ -45,6 +46,9 @@ func RunWithShutdown(
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
+				// Capture stack trace and log via provided logger, then send error
+				stack := debug.Stack()
+				logger.Error("Run panicked", "panic", r, "stack", string(stack))
 				runErrCh <- fmt.Errorf("run panicked: %v", r)
 			}
 		}()
